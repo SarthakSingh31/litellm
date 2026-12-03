@@ -3657,6 +3657,47 @@ def test_compaction_block_in_provider_specific_fields():
     assert "Summary of the conversation" in provider_fields["compaction_blocks"][0]["content"]
 
 
+@pytest.mark.parametrize(
+    ("stop_reason", "stop_details", "expected_stop_details"),
+    [
+        (
+            "refusal",
+            {"type": "refusal", "category": "cyber", "explanation": "e"},
+            {"type": "refusal", "category": "cyber", "explanation": "e"},
+        ),
+        ("refusal", None, None),
+        ("end_turn", None, None),
+    ],
+)
+def test_refusal_response_keeps_stop_details(stop_reason, stop_details, expected_stop_details):
+    import httpx
+
+    from litellm.types.utils import ModelResponse
+
+    completion_response = {
+        "id": "msg_refusal",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-opus-5-5",
+        "content": [],
+        "stop_reason": stop_reason,
+        "stop_details": stop_details,
+        "usage": {"input_tokens": 50, "output_tokens": 0},
+    }
+
+    result = AnthropicConfig().transform_parsed_response(
+        completion_response=completion_response,
+        raw_response=httpx.Response(status_code=200, headers={}),
+        model_response=ModelResponse(),
+        json_mode=False,
+        prefix_prompt=None,
+    )
+
+    provider_fields = result.choices[0].message.provider_specific_fields or {}
+    assert provider_fields.get("stop_details") == expected_stop_details
+    assert result._hidden_params["provider_specific_fields"].get("stop_details") == expected_stop_details
+
+
 def test_multiple_compaction_blocks():
     """
     Test that multiple compaction blocks are all extracted.

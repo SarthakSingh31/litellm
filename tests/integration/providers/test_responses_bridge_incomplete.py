@@ -3,6 +3,7 @@ import uuid
 from typing import Final
 
 import pytest
+from integration._support import anthropic_sse
 from integration._support.client import Gateway
 from integration._support.wire import Reply, Request, wire_server
 
@@ -572,3 +573,60 @@ def test_chat_over_responses_deployment_merges_function_call_followed_by_message
             }
         ], response.text
         assert [(request.method, request.target) for request in wire.drain()] == [("POST", "/responses")]
+
+
+def _refused_anthropic_stream(identity: str, stop_details: dict[str, str] | None) -> tuple[bytes, ...]:
+    refusal_delta: Final = {"stop_reason": "refusal", "stop_sequence": None} | (
+        {"stop_details": stop_details} if stop_details is not None else {}
+    )
+    return (
+        anthropic_sse.message_start(f"msg_{identity}", "claude-opus-5-5"),
+        anthropic_sse.CONTENT_BLOCK_START,
+        anthropic_sse.text_delta("Here is the first part"),
+        anthropic_sse.sse("content_block_stop", {"type": "content_block_stop", "index": 0}),
+        anthropic_sse.sse(
+            "message_delta", {"type": "message_delta", "delta": refusal_delta, "usage": {"output_tokens": 5}}
+        ),
+        anthropic_sse.sse("message_stop", {"type": "message_stop"}),
+    )
+
+
+@pytest.mark.parametrize(
+    ("stop_details", "expected_incomplete_details"),
+    [
+        (
+            {"type": "refusal", "category": "frontier_llm", "explanation": "flagged"},
+            {"reason": "content_filter", "category": "frontier_llm", "explanation": "flagged"},
+        ),
+        (None, {"reason": "content_filter"}),
+    ],
+)
+def test_responses_over_anthropic_reports_refusal_category_after_streamed_text(
+    gateway: Gateway, stop_details: dict[str, str] | None, expected_incomplete_details: dict[str, str]
+) -> None:
+    identity: Final = "responses-refusal-" + uuid.uuid4().hex
+
+    def respond(request: Request) -> Reply:
+        if request.method == "GET" and request.target == "/v1/models":
+            return Reply(body=b'{"object":"list","data":[]}')
+        assert request.method == "POST" and request.target == "/v1/messages", request.target
+        assert json.loads(request.body)["stream"] is True
+        return anthropic_sse.stream_reply(_refused_anthropic_stream(identity, stop_details))
+
+    with wire_server(respond) as wire, gateway.scenario() as scenario:
+        model: Final = scenario.model(
+            model="anthropic/claude-opus-5-5", api_base=wire.url, api_key="synthetic-anthropic-key"
+        )
+        response: Final = gateway.request(
+            "POST",
+            "/v1/responses",
+            {"model": model, "stream": True, "input": f"explain the lesson again {identity}"},
+        )
+        assert response.status_code == 200, response.text
+        events: Final = anthropic_sse.parse_sse(response.text)
+        terminal: Final = [event for event in events if anthropic_sse.event_type(event).startswith("response.")][-1]
+        assert anthropic_sse.event_type(terminal) == "response.incomplete", response.text
+        terminal_response: Final = terminal.data["response"]
+        assert isinstance(terminal_response, dict)
+        assert terminal_response["incomplete_details"] == expected_incomplete_details, response.text
+        assert len(tuple(request for request in wire.drain() if request.method == "POST")) == 1

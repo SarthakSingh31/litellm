@@ -104,6 +104,7 @@ from ..common_utils import (
     requires_native_compaction_beta,
     strip_advisor_blocks_from_messages,
 )
+from ..pass_through.messages.utils import get_safeguard_refusal_stop_details
 
 if TYPE_CHECKING:
     from litellm.litellm_core_utils.litellm_logging import Logging as LiteLLMLoggingObj
@@ -2580,6 +2581,10 @@ class AnthropicConfig(AnthropicModelInfo, BaseConfig):
 
         if compaction_blocks is not None:
             provider_specific_fields["compaction_blocks"] = compaction_blocks
+
+        refusal_stop_details: Final = get_safeguard_refusal_stop_details(completion_response)
+        if refusal_stop_details is not None:
+            provider_specific_fields["stop_details"] = refusal_stop_details
 
         return provider_specific_fields
 

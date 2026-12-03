@@ -122,6 +122,13 @@ ResponseTools: TypeAlias = Sequence[Mapping[str, object]] | None
 ChatToolParam: TypeAlias = ChatCompletionToolParam | OpenAIMcpServerTool
 NAMESPACE_DESCRIPTION_SEPARATOR: Final = "\n\n"
 NAMESPACE_MEMBER_TYPES_WITH_CHAT_TOOLS: Final = frozenset({"function", "custom"})
+
+
+class RefusalIncompleteFields(TypedDict, total=False):
+    category: str
+    explanation: str
+
+
 _INCOMPLETE_REASON_BY_FINISH_REASON: Final[Mapping[str, Literal["max_output_tokens", "content_filter"]]] = (
     MappingProxyType({"length": "max_output_tokens", "content_filter": "content_filter", "refusal": "content_filter"})
 )
@@ -2485,6 +2492,7 @@ class LiteLLMCompletionResponsesConfig:
         existing: IncompleteDetails | None,
         completion_tokens: int | None = None,
         max_output_tokens: int | None = None,
+        refusal_stop_details: Mapping[str, object] | None = None,
     ) -> IncompleteDetails | None:
         if existing is not None:
             return existing
@@ -2496,7 +2504,18 @@ class LiteLLMCompletionResponsesConfig:
             )
             return IncompleteDetails(reason="max_output_tokens") if hit_cap else None
         reason: Final = _INCOMPLETE_REASON_BY_FINISH_REASON.get(finish_reason)
-        return IncompleteDetails(reason=reason) if reason is not None else None
+        if reason is None:
+            return None
+        if reason != "content_filter" or refusal_stop_details is None:
+            return IncompleteDetails(reason=reason)
+        refusal_fields: Final = RefusalIncompleteFields(
+            **{
+                key: value
+                for key in ("category", "explanation")
+                if isinstance(value := refusal_stop_details.get(key), str) and value
+            }
+        )
+        return IncompleteDetails(reason=reason, **refusal_fields)
 
     @staticmethod
     def _tool_call_id_from_responses_item(item_id: str | None, call_id: str | None) -> str:
@@ -2616,11 +2635,16 @@ class LiteLLMCompletionResponsesConfig:
 
         echoed: Final = _echoable_request_params(responses_api_request)
         chat_usage: Final = getattr(chat_completion_response, "usage", None)
+        hidden_provider_fields: Final = (getattr(chat_completion_response, "_hidden_params", None) or {}).get(
+            "provider_specific_fields"
+        ) or {}
+        refusal_stop_details: Final = hidden_provider_fields.get("stop_details")
         incomplete_details: Final = LiteLLMCompletionResponsesConfig._incomplete_details_for_finish_reason(
             finish_reason=finish_reason,
             existing=getattr(chat_completion_response, "incomplete_details", None),
             completion_tokens=getattr(chat_usage, "completion_tokens", None),
             max_output_tokens=echoed.get("max_output_tokens"),
+            refusal_stop_details=refusal_stop_details if isinstance(refusal_stop_details, Mapping) else None,
         )
 
         responses_api_response: Final[ResponsesAPIResponse] = ResponsesAPIResponse(

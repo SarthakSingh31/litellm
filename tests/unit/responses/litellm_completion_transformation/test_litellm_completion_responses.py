@@ -1,6 +1,7 @@
 import json
 from copy import deepcopy
 from typing import Final, Literal
+from unittest.mock import MagicMock
 
 import pytest
 from openai.types.responses.response_function_web_search import (
@@ -5162,6 +5163,53 @@ def test_transform_chat_completion_response_incomplete_details():
     )
     assert result_existing.status == "incomplete"
     assert result_existing.incomplete_details == existing_details
+
+
+def _refused_response(stop_details: dict | None) -> ModelResponse:
+    response = ModelResponse(
+        id="resp-refused",
+        choices=[Choices(index=0, finish_reason="content_filter", message=Message(content="", role="assistant"))],
+        model="claude-opus-5-5",
+    )
+    response._hidden_params["provider_specific_fields"] = {"stop_details": stop_details}
+    return response
+
+
+@pytest.mark.parametrize(
+    ("stop_details", "expected"),
+    [
+        (
+            {"type": "refusal", "category": "frontier_llm", "explanation": "e"},
+            {"reason": "content_filter", "category": "frontier_llm", "explanation": "e"},
+        ),
+        ({"type": "refusal", "category": None, "explanation": None}, {"reason": "content_filter"}),
+        (None, {"reason": "content_filter"}),
+    ],
+)
+def test_refusal_category_reaches_incomplete_details(stop_details, expected):
+    from litellm.responses.litellm_completion_transformation.streaming_iterator import (
+        LiteLLMCompletionStreamingIterator,
+    )
+
+    transformed = LiteLLMCompletionResponsesConfig.transform_chat_completion_response_to_responses_api_response(
+        request_input="test prompt",
+        responses_api_request={},
+        chat_completion_response=_refused_response(stop_details),
+    )
+    assert json.loads(transformed.model_dump_json())["incomplete_details"] == expected
+
+    stream_wrapper = MagicMock(spec=litellm.CustomStreamWrapper)
+    stream_wrapper.logging_obj = MagicMock()
+    iterator = LiteLLMCompletionStreamingIterator(
+        model="anthropic/claude-opus-5-5",
+        litellm_custom_stream_wrapper=stream_wrapper,
+        request_input="test",
+        responses_api_request={},
+        custom_llm_provider="anthropic",
+    )
+    event = iterator._emit_terminal_response_event(_refused_response(stop_details))
+    assert event is not None
+    assert json.loads(event.model_dump_json())["response"]["incomplete_details"] == expected
 
 
 def test_transform_chat_completion_response_null_finish_reason_is_incomplete():

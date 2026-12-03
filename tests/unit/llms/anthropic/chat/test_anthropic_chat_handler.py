@@ -619,6 +619,30 @@ def test_message_delta_without_usage_returns_chunk_with_no_usage():
     assert model_response.usage is None
 
 
+@pytest.mark.parametrize(
+    ("delta", "expected_stop_details"),
+    [
+        (
+            {
+                "stop_reason": "refusal",
+                "stop_details": {"type": "refusal", "category": "frontier_llm", "explanation": "e"},
+            },
+            {"type": "refusal", "category": "frontier_llm", "explanation": "e"},
+        ),
+        ({"stop_reason": "refusal"}, None),
+        ({"stop_reason": "end_turn", "stop_details": None}, None),
+    ],
+)
+def test_message_delta_keeps_refusal_stop_details(delta, expected_stop_details):
+    iterator: Final = ModelResponseIterator(None, sync_stream=True)
+
+    model_response: Final = iterator.chunk_parser({"type": "message_delta", "delta": delta})
+
+    provider_fields: Final = model_response.choices[0].delta.provider_specific_fields or {}
+    assert provider_fields.get("stop_details") == expected_stop_details
+    assert model_response.choices[0].finish_reason == ("content_filter" if delta["stop_reason"] == "refusal" else "stop")
+
+
 def test_streaming_thinking_deltas_count_reasoning_tokens_in_usage():
     """Anthropic streaming usage should account for emitted thinking deltas."""
     chunks = [

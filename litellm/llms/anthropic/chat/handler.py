@@ -57,6 +57,7 @@ from litellm.types.utils import (
 
 from ...base import BaseLLM
 from ..common_utils import AnthropicError, process_anthropic_headers
+from ..pass_through.messages.utils import get_safeguard_refusal_stop_details
 from .transformation import ANTHROPIC_TOOL_NAME_REVERSE_MAP_KEY, AnthropicConfig
 
 if TYPE_CHECKING:
@@ -978,6 +979,9 @@ class ModelResponseIterator:
                 pass
             elif type_chunk == "message_delta":
                 finish_reason, usage, container = self._handle_message_delta(chunk)
+                refusal_stop_details: Final = get_safeguard_refusal_stop_details(chunk.get("delta"))
+                if refusal_stop_details is not None:
+                    provider_specific_fields["stop_details"] = refusal_stop_details
                 if container:
                     provider_specific_fields["container"] = container
                     # Store container_id and re-emit code_interpreter_results
